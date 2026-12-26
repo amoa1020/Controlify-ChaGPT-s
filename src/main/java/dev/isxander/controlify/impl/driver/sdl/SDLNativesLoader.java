@@ -41,7 +41,8 @@ public class SDLNativesLoader {
 
 		LOGGER.debugLog("Using in-jar SDL path {}", NATIVE_SDL_PATH);
 
-		Sdl sdl = loadFromControlifyNatives(serviceLoader)
+		Sdl sdl = loadFromConfiguredSystemPath(serviceLoader)
+			.or(() -> loadFromControlifyNatives(serviceLoader))
 			.or(() -> loadFromLwjgl(serviceLoader))
 			.or(() -> loadFromNativesInJar(serviceLoader))
 			.or(() -> loadFromSystem(serviceLoader))
@@ -50,6 +51,42 @@ public class SDLNativesLoader {
 		startSdl(sdl, bypassSteamInput);
 
 		return sdl;
+	}
+
+	/**
+	 * ProsperoCraft (and other custom launchers) can provide an SDL3 build with
+	 * platform-specific controller drivers. Honour that explicit choice before
+	 * loading Controlify's bundled desktop SDL, which may load successfully but
+	 * cannot enumerate controllers on the target platform.
+	 */
+	private static Optional<Sdl> loadFromConfiguredSystemPath(List<SdlLoader> serviceLoader) {
+		String configuredPath = System.getProperty("dev.isxander.sdl.library");
+		if (configuredPath == null || configuredPath.isBlank()) {
+			return Optional.empty();
+		}
+
+		SdlLoader sdlLoader = serviceLoader.stream()
+			.filter(loader -> loader.name().equals("ffm"))
+			.findAny().orElse(null);
+		if (sdlLoader == null) {
+			throw new IllegalStateException("A custom SDL3 library was configured, but the FFM SDL loader is unavailable");
+		}
+
+		Path path = Path.of(configuredPath);
+		if (!Files.isRegularFile(path)) {
+			throw new IllegalStateException("Configured SDL3 library does not exist or is not a file: " + path);
+		}
+
+		try {
+			Sdl sdl = sdlLoader.create(path);
+			if (sdl == null) {
+				throw new IllegalStateException("SDL loader returned null for configured library: " + path);
+			}
+			LOGGER.log("Loaded SDL from configured path: {}", path);
+			return Optional.of(sdl);
+		} catch (Exception | LinkageError e) {
+			throw new IllegalStateException("Failed to load SDL3 from configured path: " + path, e);
+		}
 	}
 
 	private static Optional<Sdl> loadFromControlifyNatives(List<SdlLoader> serviceLoader) {
